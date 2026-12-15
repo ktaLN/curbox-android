@@ -90,7 +90,7 @@ internal class PreparedUnlockOptionsDialog(private val fragment: Fragment) {
                 }
                 minutes.add(value)
             }
-            val resetMinutes = resetInput.text?.toString()?.trim().toLongOrNull()
+            val resetMinutes = resetInput.text?.toString()?.trim()?.toLongOrNull()
             if (resetMinutes == null || resetMinutes < 1L) {
                 resetLayout.error = fragment.getString(R.string.warning_numeric_value_minimum, 1)
                 return@setOnClickListener
