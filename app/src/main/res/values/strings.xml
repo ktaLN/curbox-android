@@ -445,6 +445,13 @@
     <string name="usage_limit_summary_per_day">A day set to 0 stays blocked during its active hours.</string>
     <string name="usage_count_only_short_videos">Count only short video time</string>
     <string name="usage_limit_summary_short_videos">%1$s of short videos. Chatting in the app does not count.</string>
+    <string name="prepared_unlocks_title">Ready made unlocks</string>
+    <string name="prepared_unlocks_configure">Set up</string>
+    <string name="prepared_unlocks_summary">%1$s. Each one comes back after %2$s minutes.</string>
+    <string name="prepared_unlocks_summary_off">Off. The warning screen asks for the time each time.</string>
+    <string name="prepared_unlocks_dialog_message">Leave a field empty to turn that option off. An option you use comes back after the reset time.</string>
+    <string name="prepared_unlocks_slot">Option %1$d</string>
+    <string name="prepared_unlocks_reset">Comes back after</string>
     <plurals name="usage_limit_hours">
         <item quantity="one">%d hour</item>
         <item quantity="other">%d hours</item>

@@ -68,6 +68,10 @@ class AppBlocker(private val launcherSuspender: LauncherSuspender? = null) : Bas
          */
         const val INTENT_ACTION_REFRESH_APP_BLOCKER_COOLDOWN = "neth.iecal.curbox.refresh.appblocker.cooldown"
         const val EXTRA_COVERED_GROUPS = "covered_groups"
+        /** In the warning screen intent: which prepared unlocks the group can offer right now. */
+        const val EXTRA_PREPARED_UNLOCKS = "prepared_unlocks"
+        /** In the cooldown broadcast: the prepared unlock the user spent. */
+        const val EXTRA_PREPARED_UNLOCK_INDEX = "prepared_unlock_index"
         const val INTENT_ACTION_WARNING_SCREEN_VISIBILITY =
             "neth.iecal.curbox.appblocker.warning_screen_visibility"
         const val EXTRA_WARNING_SCREEN_VISIBLE = "warning_screen_visible"
@@ -90,6 +94,9 @@ class AppBlocker(private val launcherSuspender: LauncherSuspender? = null) : Bas
      * group's apps are in use, so time spent away from them is not lost. group-id -> unlock.
      */
     private val usageUnlocks = ConcurrentHashMap<String, UsageUnlock>()
+
+    /** When each prepared unlock was last spent, so it stays away until its own reset. */
+    private val preparedUnlockUsedAt = ConcurrentHashMap<String, Long>()
 
     private data class AppGroupEntry(
         val groupId: String,
@@ -411,6 +418,10 @@ class AppBlocker(private val launcherSuspender: LauncherSuspender? = null) : Bas
         if (durationMillis <= 0) return
         Log.d("cooldown for ", durationMillis.toString())
 
+        intent.getIntExtra(EXTRA_PREPARED_UNLOCK_INDEX, -1)
+            .takeIf { it >= 0 }
+            ?.let { index -> recordPreparedUnlock(groupId, index) }
+
         val leaderIsOnOpen = groupId in onEachOpenGroupIds
         if (leaderIsOnOpen) {
             // An on-each-open unlock already ends when the user leaves the group's apps, so its
@@ -478,6 +489,30 @@ class AppBlocker(private val launcherSuspender: LauncherSuspender? = null) : Bas
     private fun entryOf(groupId: String): AppGroupEntry? =
         blockedAppsList.values.asSequence().flatten().firstOrNull { it.groupId == groupId }
 
+    /** Which prepared unlocks the group can offer right now, in the order the user set them up. */
+    private fun availablePreparedUnlocks(
+        groupId: String,
+        config: AppBlockerWarningScreenConfig
+    ): BooleanArray {
+        val resetMs = config.unlockOptionResetMinutes.coerceAtLeast(1L) * 60_000L
+        val now = System.currentTimeMillis()
+        return BooleanArray(config.unlockOptionMinutes.size) { index ->
+            val usedAt = preparedUnlockUsedAt["$groupId:$index"] ?: 0L
+            usedAt == 0L || now - usedAt >= resetMs
+        }
+    }
+
+    /** Keeps the spent option away until its own reset, so restarting the service does not refund it. */
+    private fun recordPreparedUnlock(groupId: String, index: Int) {
+        preparedUnlockUsedAt["$groupId:$index"] = System.currentTimeMillis()
+        prefs.edit {
+            putStringSet("prepared_keys", preparedUnlockUsedAt.keys.toSet())
+            preparedUnlockUsedAt.forEach { (key, usedAt) ->
+                putLong("prepared_used_$key", usedAt)
+            }
+        }
+    }
+
     private fun getUsageLimitForToday(config: AppUsageConfig): Long {
         return if (config.isDailyUniform) {
             config.uniformLimit
@@ -508,6 +543,12 @@ class AppBlocker(private val launcherSuspender: LauncherSuspender? = null) : Bas
                     windowStartMs = prefs.getLong("unlock_window_$groupId", 0L)
                 )
             }
+        }
+
+        val preparedKeys = prefs.getStringSet("prepared_keys", setOf()) ?: setOf()
+        preparedKeys.forEach { key ->
+            val usedAt = prefs.getLong("prepared_used_$key", 0L)
+            if (usedAt > 0L) preparedUnlockUsedAt[key] = usedAt
         }
     }
 
@@ -836,6 +877,10 @@ class AppBlocker(private val launcherSuspender: LauncherSuspender? = null) : Bas
                     putExtra("result_id", groupId)
                     putExtra("launch_package", packageName)
                     putExtra(EXTRA_COVERED_GROUPS, coveredGroupIds.toTypedArray())
+                    putExtra(
+                        EXTRA_PREPARED_UNLOCKS,
+                        availablePreparedUnlocks(groupId, warningConfig)
+                    )
                     putExtra(
                         "warning_config",
                         Gson().toJson(warningConfig)

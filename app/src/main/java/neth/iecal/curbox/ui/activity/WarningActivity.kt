@@ -41,6 +41,7 @@ import androidx.transition.ChangeBounds
 import androidx.transition.Fade
 import androidx.transition.TransitionSet
 import androidx.transition.TransitionManager
+import com.google.android.material.chip.Chip
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.gson.Gson
 import com.journeyapps.barcodescanner.ScanContract
@@ -85,6 +86,12 @@ class WarningActivity : AppCompatActivity() {
 
     private val externalAttempt = ExternalUnlockAttempt()
     private var externalWarningConfig: AppBlockerWarningScreenConfig? = null
+
+    // The unlock lengths the user prepared for this group, and which of them are ready to use.
+    private var preparedUnlockMinutes: List<Long> = emptyList()
+    private var preparedUnlockAvailability: BooleanArray? = null
+    // Sent with the unlock so the blocker spends the option the user tapped.
+    private var preparedUnlockIndex = -1
     private var externalApproval = false
     private var externalCheckInProgress = false
     private var externalCondition: ExternalUnlockCondition? = null
@@ -229,6 +236,8 @@ class WarningActivity : AppCompatActivity() {
 
         externalCondition = warningScreenConfig.externalUnlockCondition
         externalWarningConfig = warningScreenConfig
+        preparedUnlockMinutes = warningScreenConfig.unlockOptionMinutes
+        preparedUnlockAvailability = intent.getBooleanArrayExtra(AppBlocker.EXTRA_PREPARED_UNLOCKS)
         val targetId = intent.getStringExtra("result_id") ?: ""
         var isProceedLimitExceeded = false
         var timeUntilNextProceedMn = 0L
@@ -692,6 +701,50 @@ class WarningActivity : AppCompatActivity() {
         binding.minsPicker.setValue(binding.minsPicker.minValue)
         binding.minsPicker.setRecentUnlocks(recentUnlocks())
         binding.minsPicker.visibility = View.VISIBLE
+        showPreparedUnlocks()
+    }
+
+    /**
+     * Offers the unlock lengths the user prepared, so no time has to be picked. A tap picks that
+     * length and continues. The blocker spends the option, so it disappears once it is used and
+     * comes back after its reset.
+     */
+    private fun showPreparedUnlocks() {
+        binding.preparedUnlocks.removeAllViews()
+        val minutes = preparedUnlockMinutes
+        val available = preparedUnlockAvailability
+        val canOffer = minutes.isNotEmpty() &&
+            available != null &&
+            binding.btnProceed.visibility == View.VISIBLE
+        if (!canOffer) {
+            binding.preparedUnlocks.visibility = View.GONE
+            return
+        }
+        minutes.forEachIndexed { index, value ->
+            if (available?.getOrNull(index) != true) return@forEachIndexed
+            val label = resources.getQuantityString(
+                R.plurals.usage_limit_minutes,
+                value.toInt(),
+                value.toInt()
+            )
+            val chip = Chip(this).apply {
+                text = label
+                isCheckable = true
+                setOnCheckedChangeListener { _, isChecked ->
+                    if (isChecked) {
+                        preparedUnlockIndex = index
+                        scannedValidDuration = value * 60_000L
+                        binding.btnProceed.performClick()
+                    } else if (preparedUnlockIndex == index) {
+                        preparedUnlockIndex = -1
+                        scannedValidDuration = -1L
+                    }
+                }
+            }
+            binding.preparedUnlocks.addView(chip)
+        }
+        binding.preparedUnlocks.visibility =
+            if (binding.preparedUnlocks.childCount > 0) View.VISIBLE else View.GONE
     }
 
     private fun setupUrgeSurf(mode: Int) {
@@ -1336,6 +1389,9 @@ class WarningActivity : AppCompatActivity() {
         val intent = Intent(action).setPackage(packageName)
         intent.putExtra("result_id", id)
         intent.putExtra("selected_time", time * 60_000L)
+        if (preparedUnlockIndex >= 0) {
+            intent.putExtra(AppBlocker.EXTRA_PREPARED_UNLOCK_INDEX, preparedUnlockIndex)
+        }
         coveredGroups?.let { intent.putExtra(AppBlocker.EXTRA_COVERED_GROUPS, it) }
         if (onDelivered == null) {
             sendBroadcast(intent)

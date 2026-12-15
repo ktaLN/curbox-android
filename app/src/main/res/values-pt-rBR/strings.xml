@@ -314,6 +314,13 @@
     <string name="usage_limit_summary_per_day">Um dia definido como 0 fica bloqueado durante os horários ativos dele.</string>
     <string name="usage_count_only_short_videos">Contar só o tempo de vídeos curtos</string>
     <string name="usage_limit_summary_short_videos">%1$s de vídeos curtos. Conversar no app não conta.</string>
+    <string name="prepared_unlocks_title">Desbloqueios prontos</string>
+    <string name="prepared_unlocks_configure">Configurar</string>
+    <string name="prepared_unlocks_summary">%1$s. Cada um volta depois de %2$s minutos.</string>
+    <string name="prepared_unlocks_summary_off">Desligado. A tela de bloqueio pergunta o tempo toda vez.</string>
+    <string name="prepared_unlocks_dialog_message">Deixe um campo vazio para desligar aquela opção. A opção que você usar volta depois do tempo de reset.</string>
+    <string name="prepared_unlocks_slot">Opção %1$d</string>
+    <string name="prepared_unlocks_reset">Volta depois de</string>
     <plurals name="usage_limit_hours">
         <item quantity="one">%d hora</item>
         <item quantity="many">%d horas</item>

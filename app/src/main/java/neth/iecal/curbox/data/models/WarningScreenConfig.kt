@@ -44,6 +44,12 @@ data class AppBlockerWarningScreenConfig(
     val isFriendUnlockRequirementEnabled: Boolean = false,
     /** Key shared with the friend's page, as 32 hex digits. See FriendUnlock. */
     val friendUnlockKey: String = "",
+    /**
+     * Unlock lengths the user prepared, so the warning screen can offer them ready made. Each one
+     * can be used once, and is ready again [unlockOptionResetMinutes] after it was used.
+     */
+    val unlockOptionMinutes: List<Long> = emptyList(),
+    val unlockOptionResetMinutes: Long = 120L,
 )
 
 /**

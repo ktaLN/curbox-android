@@ -5,12 +5,16 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
+import com.google.android.material.button.MaterialButton
 import com.google.gson.Gson
 import com.journeyapps.barcodescanner.ScanContract
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import neth.iecal.curbox.R
 import neth.iecal.curbox.data.models.AppBlockerWarningScreenConfig
 import neth.iecal.curbox.databinding.FragmentWarningConfigBinding
 import neth.iecal.curbox.ui.views.GhostAppsTip
@@ -24,6 +28,10 @@ class WarningConfigFragment : Fragment() {
     private var formController: WarningConfigFormController? = null
     private var qrController: WarningConfigQrController? = null
     private var nfcController: WarningConfigNfcController? = null
+
+    private var preparedUnlockMinutes: List<Long> = emptyList()
+    private var preparedUnlockResetMinutes: Long = 120L
+    private var preparedUnlockSummary: TextView? = null
 
     private val barcodeLauncher = registerForActivityResult(ScanContract()) { result ->
         qrController?.onBarcodeResult(result.contents)
@@ -90,6 +98,11 @@ class WarningConfigFragment : Fragment() {
             arguments?.getBoolean(ARG_SUPPORTS_ON_EACH_OPEN) == true
 
         formController.bind(config, isNew, supportsOnEachOpen)
+        preparedUnlockMinutes = config.unlockOptionMinutes
+        preparedUnlockResetMinutes = config.unlockOptionResetMinutes
+        if (supportsOnEachOpen) {
+            addPreparedUnlockSection()
+        }
         viewLifecycleOwner.lifecycleScope.launch {
             val groups = DataStoreManager(requireContext()).settings.first().manualFocusGroups
             formController.bindFocusGroups(groups)
@@ -104,6 +117,71 @@ class WarningConfigFragment : Fragment() {
         nfcController.setupListeners()
     }
 
+    /**
+     * Adds the ready made unlocks to the form. Only app groups use them, so the reel blocker's
+     * warning screen never shows this. Built here instead of the layout so the whole feature stays
+     * in one place.
+     */
+    private fun addPreparedUnlockSection() {
+        val context = requireContext()
+        val section = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(24), 0, 0)
+        }
+        val title = TextView(context).apply {
+            text = context.getString(R.string.prepared_unlocks_title)
+            textSize = 16f
+        }
+        val summary = TextView(context).apply {
+            textSize = 14f
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        preparedUnlockSummary = summary
+        val button = MaterialButton(
+            context,
+            null,
+            com.google.android.material.R.attr.materialButtonOutlinedStyle
+        ).apply {
+            setText(R.string.prepared_unlocks_configure)
+            setOnClickListener { openPreparedUnlockDialog() }
+        }
+        section.addView(title)
+        section.addView(summary)
+        section.addView(button)
+        binding.mainContentContainer.addView(section)
+        updatePreparedUnlockSummary()
+    }
+
+    private fun openPreparedUnlockDialog() {
+        PreparedUnlockOptionsDialog(this).show(
+            preparedUnlockMinutes,
+            preparedUnlockResetMinutes
+        ) { minutes, resetMinutes ->
+            preparedUnlockMinutes = minutes
+            preparedUnlockResetMinutes = resetMinutes
+            updatePreparedUnlockSummary()
+        }
+    }
+
+    private fun updatePreparedUnlockSummary() {
+        val summary = preparedUnlockSummary ?: return
+        summary.text = if (preparedUnlockMinutes.isEmpty()) {
+            getString(R.string.prepared_unlocks_summary_off)
+        } else {
+            val lengths = preparedUnlockMinutes.joinToString(", ") {
+                "$it ${getString(R.string.unit_minutes)}"
+            }
+            getString(
+                R.string.prepared_unlocks_summary,
+                lengths,
+                preparedUnlockResetMinutes.toString()
+            )
+        }
+    }
+
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density).toInt()
+
     private fun saveConfig() {
         val formController = formController ?: return
         if (!formController.validate()) return
@@ -111,7 +189,9 @@ class WarningConfigFragment : Fragment() {
         val nfcController = nfcController ?: return
         val config = formController.createConfig(
             qrKeys = qrController.keys(),
-            nfcKeys = nfcController.keys()
+            nfcKeys = nfcController.keys(),
+            preparedUnlockMinutes = preparedUnlockMinutes,
+            preparedUnlockResetMinutes = preparedUnlockResetMinutes
         )
         val requestKey = arguments?.getString(ARG_REQUEST_KEY) ?: RESULT_KEY
         parentFragmentManager.setFragmentResult(
@@ -133,6 +213,7 @@ class WarningConfigFragment : Fragment() {
         formController = null
         qrController = null
         nfcController = null
+        preparedUnlockSummary = null
         _binding = null
         super.onDestroyView()
     }

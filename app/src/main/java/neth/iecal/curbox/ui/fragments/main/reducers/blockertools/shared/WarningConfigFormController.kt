@@ -245,7 +245,9 @@ internal class WarningConfigFormController(
 
     fun createConfig(
         qrKeys: Map<String, Long>,
-        nfcKeys: Map<String, Long>
+        nfcKeys: Map<String, Long>,
+        preparedUnlockMinutes: List<Long> = emptyList(),
+        preparedUnlockResetMinutes: Long = 120L
     ): AppBlockerWarningScreenConfig {
         val flags = WarningUnlockSelectionMapper.toFlags(
             selectedChallengeIndex(),
@@ -285,6 +287,8 @@ internal class WarningConfigFormController(
             allowedProceeds = numericInputValue(binding.allowedProceedsInput).toInt(),
             proceedsTimeWindowMn = selectedProceedWindowMinutes(),
             isOnOpenConfig = isOnEachOpenEnabled(),
+            unlockOptionMinutes = preparedUnlockMinutes,
+            unlockOptionResetMinutes = preparedUnlockResetMinutes,
             externalUnlockCondition = if (selectedChallengeIndex() == WarningUnlockSelectionMapper.EFFORT_INDEX &&
                 selectedSecondaryIndex(selectedChallengeIndex()) == 5) selectedExternalCondition else null
         )

@@ -449,6 +449,8 @@ object RestrictionComparator {
         val onEachOpenOk = o.isOnOpenConfig == n.isOnOpenConfig
         // Websites use the unlock time even in an "on each open" group.
         val unlockTimeOk = n.timeInterval <= o.timeInterval && longestUnlockMs(n) <= longestUnlockMs(o)
+        // Prepared unlocks hand out time, so the new set may not give more of it.
+        val preparedUnlocksOk = preparedUnlocksSameOrStricter(o, n)
         val neverUnlockedBefore = o.isProceedDisabled || o.isWarningDialogHidden
         val proceedDelayOk = n.proceedDelayInSecs >= o.proceedDelayInSecs
         val vibrateOk = !o.vibrateAndIncBrightness || n.vibrateAndIncBrightness
@@ -498,7 +500,23 @@ object RestrictionComparator {
         return !neverUnlockedBefore && onEachOpenOk && unlockTimeOk &&
             proceedDelayOk && vibrateOk && proceedLimitOk && taskOk && qrOk && nfcOk &&
             friendOk && typingSentenceOk && adaptiveMathQuestionCountOk && adaptiveMathStartingLevelOk &&
-            focusGoalOk && intentMinLengthOk
+            focusGoalOk && intentMinLengthOk && preparedUnlocksOk
+    }
+
+    /**
+     * Prepared unlocks hand out time, so the new set may not give more: fewer or equal options, each
+     * no longer than the one it replaces, and no shorter wait before a used one comes back.
+     */
+    private fun preparedUnlocksSameOrStricter(
+        o: AppBlockerWarningScreenConfig,
+        n: AppBlockerWarningScreenConfig
+    ): Boolean {
+        if (n.unlockOptionMinutes.size > o.unlockOptionMinutes.size) return false
+        if (n.unlockOptionResetMinutes < o.unlockOptionResetMinutes) return false
+        return n.unlockOptionMinutes.indices.all { index ->
+            val old = o.unlockOptionMinutes.getOrNull(index) ?: return@all false
+            n.unlockOptionMinutes[index] <= old
+        }
     }
 
     private fun unlockTasks(config: AppBlockerWarningScreenConfig): List<String> = listOfNotNull(
