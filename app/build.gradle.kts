@@ -106,7 +106,7 @@ android {
         // Fully offline.
         create("fdroid") {
             dimension = "version"
-            versionNameSuffix = "-fdroid"
+            versionNameSuffix = "-fdroid-custom"
             buildConfigField("Boolean", "FDROID_VARIANT", "true")
         }
 

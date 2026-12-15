@@ -82,6 +82,12 @@ class AppBlocker(private val launcherSuspender: LauncherSuspender? = null) : Bas
      */
     private var cooldownGroupsList = ConcurrentHashMap<String, Long>()
 
+    /**
+     * Unlocks earned on a usage limit. Unlike a cooldown, one of these is spent only while the
+     * group's apps are in use, so time spent away from them is not lost. group-id -> unlock.
+     */
+    private val usageUnlocks = ConcurrentHashMap<String, UsageUnlock>()
+
     private data class AppGroupEntry(
         val groupId: String,
         val config: AppGroupConfig,
@@ -93,6 +99,16 @@ class AppBlocker(private val launcherSuspender: LauncherSuspender? = null) : Bas
     private val blockedAppsList = ConcurrentHashMap<String, MutableList<AppGroupEntry>>()
 
     private data class UsageDeadline(val packageName: String, val endMs: Long)
+
+    /**
+     * Usage when the user unlocked the group, how much they were granted, and the schedule
+     * window it belongs to, so an unlock from an older window is not reused.
+     */
+    private data class UsageUnlock(
+        val baseUsageMs: Long,
+        val grantedMs: Long,
+        val windowStartMs: Long
+    )
 
     // When the app in use gets blocked, as the remaining usage notification counts it down.
     @Volatile
@@ -192,6 +208,13 @@ class AppBlocker(private val launcherSuspender: LauncherSuspender? = null) : Bas
             var minRemaining = Long.MAX_VALUE
             for (entry in entries) {
                 if (entry.warningConfig.isOnOpenConfig) continue
+                val unlockLeft = runBlocking { unlockLeftMs(entry, now) }
+                if (unlockLeft != null) {
+                    // An unlock is spent by using the group's apps, so what is left of it is
+                    // what the countdown must show, not a wall clock.
+                    if (unlockLeft < minRemaining) minRemaining = unlockLeft
+                    continue
+                }
                 if (isGroupInCooldown(entry.groupId, now)) {
                     // This group blocks again once its unlock ends, so the countdown must not
                     // outlast it even if another group still has usage left.
@@ -393,34 +416,73 @@ class AppBlocker(private val launcherSuspender: LauncherSuspender? = null) : Bas
         )
         if (durationMillis <= 0) return
         Log.d("cooldown for ", durationMillis.toString())
-        val currentTimeMillis = System.currentTimeMillis()
-        val realTimeEndMillis = if (durationMillis > Long.MAX_VALUE - currentTimeMillis) {
-            Long.MAX_VALUE
+
+        val leaderIsOnOpen = groupId in onEachOpenGroupIds
+        if (leaderIsOnOpen) {
+            // An on-each-open unlock already ends when the user leaves the group's apps, so its
+            // length is a real time limit.
+            val currentTimeMillis = System.currentTimeMillis()
+            val realTimeEndMillis = if (durationMillis > Long.MAX_VALUE - currentTimeMillis) {
+                Long.MAX_VALUE
+            } else {
+                currentTimeMillis + durationMillis
+            }
+
+            putCooldownTo(groupId, realTimeEndMillis)
+            setUpForcedRefreshChecker("cooldown:$groupId", realTimeEndMillis, groupId)
         } else {
-            currentTimeMillis + durationMillis
+            // A usage limit's unlock is spent by using the apps, so it survives the user leaving.
+            grantUsageUnlock(groupId, durationMillis)
         }
 
-        putCooldownTo(groupId, realTimeEndMillis)
-        setUpForcedRefreshChecker("cooldown:$groupId", realTimeEndMillis, groupId)
         intent.getStringArrayExtra(EXTRA_COVERED_GROUPS)?.forEach { coveredId ->
-            putCoveredCooldown(coveredId, groupId in onEachOpenGroupIds, durationMillis, currentTimeMillis)
+            putCoveredCooldown(coveredId, leaderIsOnOpen, durationMillis)
         }
         showNextCooldownNotification()
+    }
+
+    /**
+     * Lets a group run for [grantedMs] more. Only the group's own usage spends it, so the user
+     * keeps the whole unlock until they go back to the apps.
+     */
+    private fun grantUsageUnlock(groupId: String, grantedMs: Long) {
+        if (grantedMs <= 0L) return
+        val now = System.currentTimeMillis()
+        val entry = entryOf(groupId) ?: return
+        val windowStart = entry.config.schedule.activeWindow(now)?.startMs ?: return
+        usageUnlocks[groupId] = UsageUnlock(
+            baseUsageMs = runBlocking { usageNow(entry, now) },
+            grantedMs = grantedMs,
+            windowStartMs = windowStart
+        )
+        persistUnlockData()
     }
 
     private fun putCoveredCooldown(
         groupId: String,
         leaderIsOnOpen: Boolean,
-        unlockMillis: Long,
-        now: Long
+        unlockMillis: Long
     ) {
-        val entry = blockedAppsList.values.asSequence().flatten()
-            .firstOrNull { it.groupId == groupId } ?: return
-        val end = now + AppGroupOverlap.coveredUnlockMs(entry.warningConfig, leaderIsOnOpen, unlockMillis)
+        val entry = entryOf(groupId) ?: return
+        val coveredMs = AppGroupOverlap.coveredUnlockMs(
+            entry.warningConfig,
+            leaderIsOnOpen,
+            unlockMillis
+        )
+        if (coveredMs <= 0L) return
+        if (!entry.warningConfig.isOnOpenConfig) {
+            grantUsageUnlock(groupId, coveredMs)
+            return
+        }
+        val now = System.currentTimeMillis()
+        val end = if (coveredMs > Long.MAX_VALUE - now) Long.MAX_VALUE else now + coveredMs
         if (end <= (cooldownGroupsList[groupId] ?: now)) return
         putCooldownTo(groupId, end)
         setUpForcedRefreshChecker("cooldown:$groupId", end, groupId)
     }
+
+    private fun entryOf(groupId: String): AppGroupEntry? =
+        blockedAppsList.values.asSequence().flatten().firstOrNull { it.groupId == groupId }
 
     private fun getUsageLimitForToday(config: AppUsageConfig): Long {
         return if (config.isDailyUniform) {
@@ -441,6 +503,18 @@ class AppBlocker(private val launcherSuspender: LauncherSuspender? = null) : Bas
                 setUpForcedRefreshChecker("cooldown:$groupId", endTime, groupId)
             }
         }
+
+        val unlockKeys = prefs.getStringSet("unlock_keys", setOf()) ?: setOf()
+        unlockKeys.forEach { groupId ->
+            val grantedMs = prefs.getLong("unlock_grant_$groupId", 0L)
+            if (grantedMs > 0L) {
+                usageUnlocks[groupId] = UsageUnlock(
+                    baseUsageMs = prefs.getLong("unlock_base_$groupId", 0L),
+                    grantedMs = grantedMs,
+                    windowStartMs = prefs.getLong("unlock_window_$groupId", 0L)
+                )
+            }
+        }
     }
 
     private fun persistCooldownData() {
@@ -449,6 +523,27 @@ class AppBlocker(private val launcherSuspender: LauncherSuspender? = null) : Bas
             cooldownGroupsList.forEach { (groupId, endTime) ->
                 putLong("cooldown_$groupId", endTime)
             }
+        }
+    }
+
+    private fun persistUnlockData() {
+        prefs.edit {
+            putStringSet("unlock_keys", usageUnlocks.keys.toSet())
+            usageUnlocks.forEach { (groupId, unlock) ->
+                putLong("unlock_base_$groupId", unlock.baseUsageMs)
+                putLong("unlock_grant_$groupId", unlock.grantedMs)
+                putLong("unlock_window_$groupId", unlock.windowStartMs)
+            }
+        }
+    }
+
+    private fun removeUnlockFrom(groupId: String) {
+        usageUnlocks.remove(groupId)
+        prefs.edit {
+            remove("unlock_base_$groupId")
+            remove("unlock_grant_$groupId")
+            remove("unlock_window_$groupId")
+            putStringSet("unlock_keys", usageUnlocks.keys.toSet())
         }
     }
 
@@ -467,17 +562,28 @@ class AppBlocker(private val launcherSuspender: LauncherSuspender? = null) : Bas
     }
 
     /**
-     * True when the group blocks its apps right now: its schedule is on, it is not in cooldown,
-     * and it either blocks on every open or its usage limit is used up.
+     * True when the group blocks its apps right now: its schedule is on, it is not in cooldown
+     * or in an earned unlock, and it either blocks on every open or its usage limit is used up.
      */
     private suspend fun isEntryBlocked(entry: AppGroupEntry, now: Long): Boolean =
-        !isGroupInCooldown(entry.groupId, now) && isEntryRestricting(entry, now)
+        !isGroupInCooldown(entry.groupId, now) &&
+            unlockLeftMs(entry, now) == null &&
+            isEntryRestricting(entry, now)
 
-    /** Like [isEntryBlocked], but also true while the user has unlocked the group for a while. */
+    /**
+     * True when the group's own rule blocks the app right now, no matter how the user unlocked it.
+     * Its schedule must be on, and it either blocks on every open or its usage limit is used up.
+     */
     private suspend fun isEntryRestricting(entry: AppGroupEntry, now: Long): Boolean {
-        val activeWindow = entry.config.schedule.activeWindow(now) ?: return false
+        if (entry.config.schedule.activeWindow(now) == null) return false
         if (entry.warningConfig.isOnOpenConfig) return true
-        val usage = GroupUsage.between(
+        return usageNow(entry, now) >= getUsageLimitForToday(entry.config.usage) * 60_000L
+    }
+
+    /** The group's usage so far in the schedule window that is on now. */
+    private suspend fun usageNow(entry: AppGroupEntry, now: Long): Long {
+        val activeWindow = entry.config.schedule.activeWindow(now) ?: return 0L
+        return GroupUsage.between(
             service,
             usageStats,
             entry.groupPackages.toSet(),
@@ -485,7 +591,22 @@ class AppBlocker(private val launcherSuspender: LauncherSuspender? = null) : Bas
             activeWindow.startMs,
             minOf(now, activeWindow.endMs)
         )
-        return usage >= getUsageLimitForToday(entry.config.usage) * 60_000L
+    }
+
+    /**
+     * Time left in the group's unlock, or null when it has none. Using the group's apps is what
+     * spends it, so an unlock kept while the user is elsewhere keeps its full time.
+     */
+    private suspend fun unlockLeftMs(entry: AppGroupEntry, now: Long): Long? {
+        val unlock = usageUnlocks[entry.groupId] ?: return null
+        if (unlock.windowStartMs != entry.config.schedule.activeWindow(now)?.startMs) {
+            removeUnlockFrom(entry.groupId)
+            return null
+        }
+        val left = unlock.baseUsageMs + unlock.grantedMs - usageNow(entry, now)
+        if (left > 0) return left
+        removeUnlockFrom(entry.groupId)
+        return null
     }
 
     /**
@@ -626,11 +747,16 @@ class AppBlocker(private val launcherSuspender: LauncherSuspender? = null) : Bas
                 .distinctBy { it.groupId }
                 .filter { it.groupId != blockedEntry.groupId && isEntryRestricting(it, now) }
         }
-        val (unlocked, blocked) = restricting.partition { isGroupInCooldown(it.groupId, now) }
+        val (unlocked, blocked) = restricting.partition {
+            isGroupInCooldown(it.groupId, now) || runBlocking { unlockLeftMs(it, now) != null }
+        }
         val leader = AppGroupOverlap.leader((blocked + blockedEntry).map { it.toOverlapGroup(now) })
         // An unlock that ends before this one would interrupt it, so it is renewed along with it.
+        // An earned unlock is spent by using the app, so it has no end time to compare and is
+        // never renewed.
         val endingSoon = unlocked.filter {
-            (cooldownGroupsList[it.groupId] ?: now) - now < leader.warning.timeInterval
+            it.groupId !in usageUnlocks &&
+                (cooldownGroupsList[it.groupId] ?: now) - now < leader.warning.timeInterval
         }
         val others = (blocked + blockedEntry + endingSoon)
             .filter { it.groupId != leader.id }

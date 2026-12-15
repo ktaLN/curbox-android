@@ -1,0 +1,96 @@
+name: Custom Fdroid APK
+
+# Builds a signed fdroid release APK for personal use and attaches it to a release,
+# so it can be downloaded without an authenticated session.
+on:
+  push:
+    branches: [ "custom-unlock" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4.2.1
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools build-tools;35.0.0'
+
+      - name: Give permission to executable
+        run: chmod +x gradlew
+
+      - name: Build fdroid release APK
+        run: ./gradlew assembleFdroidRelease
+
+      # Reuses the repo's signing secrets when they are set. On a fork that has none yet it
+      # makes one and uploads it, so the same key can sign every later build.
+      - name: Prepare signing key
+        id: keystore
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          if [ -n "$SIGNING_KEY" ]; then
+            echo "$SIGNING_KEY" | base64 -d > release.jks
+            echo "alias=${{ secrets.ALIAS }}" >> "$GITHUB_OUTPUT"
+            echo "storepass=${{ secrets.KEY_STORE_PASSWORD }}" >> "$GITHUB_OUTPUT"
+            echo "keypass=${{ secrets.KEY_PASSWORD }}" >> "$GITHUB_OUTPUT"
+          else
+            keytool -genkeypair -v -keystore release.jks -alias curbustom \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass curboxcustom -keypass curboxcustom \
+              -dname "CN=Curbox Custom"
+            echo "alias=curbustom" >> "$GITHUB_OUTPUT"
+            echo "storepass=curboxcustom" >> "$GITHUB_OUTPUT"
+            echo "keypass=curboxcustom" >> "$GITHUB_OUTPUT"
+            base64 -w0 release.jks > release.jks.base64
+          fi
+
+      - name: Sign the APK
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          UNSIGNED=$(find app/build/outputs/apk/fdroid/release -name "*.apk" | head -1)
+          echo "signing $UNSIGNED with $BT"
+          "$BT/zipalign" -f -p 4 "$UNSIGNED" aligned.apk
+          "$BT/apksigner" sign --ks release.jks \
+            --ks-key-alias "${{ steps.keystore.outputs.alias }}" \
+            --ks-pass "pass:${{ steps.keystore.outputs.storepass }}" \
+            --key-pass "pass:${{ steps.keystore.outputs.keypass }}" \
+            --out curbox-custom.apk aligned.apk
+          "$BT/apksigner" verify --print-certs curbox-custom.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: curbox-custom-apk
+          path: curbox-custom.apk
+
+      - name: Upload generated keystore
+        uses: actions/upload-artifact@v4
+        with:
+          name: keystore
+          path: release.jks.base64
+          if-no-files-found: ignore
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="custom-$(date +%Y%m%d-%H%M%S)"
+          gh release create "$TAG" curbox-custom.apk \
+            --title "$TAG" \
+            --notes "Curbox fdroid, unlock medido por tempo de uso."

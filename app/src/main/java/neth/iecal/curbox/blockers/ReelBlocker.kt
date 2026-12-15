@@ -16,7 +16,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import neth.iecal.curbox.Constants
-import neth.iecal.curbox.R
 import neth.iecal.curbox.data.models.AppTimeConfig
 import neth.iecal.curbox.data.models.ReelBlocker
 import neth.iecal.curbox.data.models.ReelTimeConfig
@@ -28,7 +27,6 @@ import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.ui.activity.WarningActivity
 import neth.iecal.curbox.utils.TimeTools
 import neth.iecal.curbox.utils.activeWindow
-import neth.iecal.curbox.utils.TimerNotification
 import java.util.Calendar
 import java.util.concurrent.ConcurrentHashMap
 
@@ -38,10 +36,21 @@ import java.util.concurrent.ConcurrentHashMap
  */
 data class ReelsLeft(val timeMs: Long? = null, val count: Int? = null)
 
+/**
+ * A user unlock that short videos spend: it lasts until [grantedMs] more of them have been
+ * watched, so time away from the feed does not eat it. [baseUsageMs] is today's watch time
+ * when the unlock was granted, and [windowStartMs] drops one left over from an earlier
+ * schedule window.
+ */
+private data class ReelUnlock(
+    val baseUsageMs: Long,
+    val grantedMs: Long,
+    val windowStartMs: Long
+)
+
 class ReelBlocker : BaseBlocker() {
 
     companion object {
-        private const val TIMER_NOTIFICATION_ID = 1003
         const val INTENT_ACTION_REFRESH_REEL_BLOCKER = "neth.iecal.curbox.refresh.reelblocker"
         const val INTENT_ACTION_REFRESH_REEL_BLOCKER_COOLDOWN =
             "neth.iecal.curbox.refresh.reelblocker.cooldown"
@@ -64,12 +73,10 @@ class ReelBlocker : BaseBlocker() {
     private var countJob: Job? = null
     
     // Also read by the mindful message overlay off the main thread.
-    private val cooldownViewIdsList = ConcurrentHashMap<String, Long>()
+    private val unlockGrants = ConcurrentHashMap<String, ReelUnlock>()
     private var lastEventTimeStamp = 0L
     private var homeFeedEnteredAt: Long? = null
     private var homeFeedFirstReel: String? = null
-
-    private lateinit var notificationManager: TimerNotification
 
     fun doViewBlockerCheck(
         event: AccessibilityEvent?,
@@ -116,7 +123,7 @@ class ReelBlocker : BaseBlocker() {
         val viewId = pkg
 
         if (dynamicComparator != null) {
-            if (isCooldownActive(viewId)) {
+            if (unlockLeftMs(viewId) != null) {
                 return
             }
 
@@ -179,8 +186,8 @@ class ReelBlocker : BaseBlocker() {
         val config = reelBlockerConfig
         if (!config.isActive || packageName in config.excludedPackages) return null
 
-        val unlockLeft = (cooldownViewIdsList[packageName] ?: 0L) - SystemClock.uptimeMillis()
-        if (unlockLeft > 0) return ReelsLeft(timeMs = unlockLeft)
+        val unlockLeft = unlockLeftMs(packageName)
+        if (unlockLeft != null) return ReelsLeft(timeMs = unlockLeft)
 
         val schedule = timeBAsedConfig ?: return null
         if (AppTimeConfig(schedule.isEveryday, schedule.everydayIntervals, schedule.dailyIntervals)
@@ -201,20 +208,20 @@ class ReelBlocker : BaseBlocker() {
         return ReelsLeft(timeMs = timeLeft, count = countLeft)
     }
 
-    fun applyCooldown(viewId: String, endTime: Long) {
-        val now = SystemClock.uptimeMillis()
-        if (endTime <= now) return
-        notificationManager.startTimer(totalMillis = endTime - now, timerId = viewId, title = service.getString(R.string.notification_remaining_usage_reels_lockdown))
-        cooldownViewIdsList[viewId] = endTime
+    /** Lets short videos run for [grantedMs] more, counted only while they are watched. */
+    fun applyUnlock(viewId: String, grantedMs: Long) {
+        if (grantedMs <= 0L) return
+        val windowStart = currentReelWindowStartMs() ?: return
+        unlockGrants[viewId] = ReelUnlock(
+            baseUsageMs = getTodayReelUsageMillis(),
+            grantedMs = grantedMs,
+            windowStartMs = windowStart
+        )
     }
 
 
     fun setupBlocker(service: BaseBlockingService) {
         this.service = service
-
-        if (!this::notificationManager.isInitialized) {
-            notificationManager = TimerNotification(service, TIMER_NOTIFICATION_ID)
-        }
 
         settingsJob?.cancel()
         countJob?.cancel()
@@ -267,7 +274,6 @@ class ReelBlocker : BaseBlocker() {
 
     fun removeReceivers(){
         service.unregisterReceiver(refreshReceiver)
-        notificationManager.release()
         settingsJob?.cancel()
         countJob?.cancel()
     }
@@ -284,28 +290,36 @@ class ReelBlocker : BaseBlocker() {
                         reelBlockerConfig.warningScreenConfig.timeInterval
                     )
                     if (interval <= 0L) return
-                    val currentUptime = SystemClock.uptimeMillis()
-                    val endTime = if (interval > Long.MAX_VALUE - currentUptime) {
-                        Long.MAX_VALUE
-                    } else {
-                        currentUptime + interval
-                    }
-                    applyCooldown(
+                    applyUnlock(
                         intent.getStringExtra("result_id") ?: "xxxxxxxxxxxxxx",
-                        endTime
+                        interval
                     )
                 }
             }
         }
     }
 
-    private fun isCooldownActive(viewId: String): Boolean {
-        val cooldownEnd = cooldownViewIdsList[viewId] ?: return false
-        if (SystemClock.uptimeMillis() > cooldownEnd) {
-            cooldownViewIdsList.remove(viewId)
-            return false
+    /** Start of the schedule window that is on now, or null when the schedule is off. */
+    private fun currentReelWindowStartMs(): Long? {
+        val schedule = timeBAsedConfig ?: return null
+        return AppTimeConfig(schedule.isEveryday, schedule.everydayIntervals, schedule.dailyIntervals)
+            .activeWindow()?.startMs
+    }
+
+    /**
+     * Time left in the user's unlock, or null when there is none. Watching short videos is what
+     * spends it, so an unlock held while the user is elsewhere keeps its full time.
+     */
+    private fun unlockLeftMs(viewId: String): Long? {
+        val unlock = unlockGrants[viewId] ?: return null
+        if (unlock.windowStartMs != currentReelWindowStartMs()) {
+            unlockGrants.remove(viewId)
+            return null
         }
-        return true
+        val left = unlock.baseUsageMs + unlock.grantedMs - getTodayReelUsageMillis()
+        if (left > 0) return left
+        unlockGrants.remove(viewId)
+        return null
     }
 
     private fun today(): Int = Calendar.getInstance().get(Calendar.DAY_OF_WEEK) - 1 // 0=Sunday
