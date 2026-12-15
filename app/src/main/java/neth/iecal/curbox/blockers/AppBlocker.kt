@@ -755,7 +755,7 @@ class AppBlocker(private val launcherSuspender: LauncherSuspender? = null) : Bas
         // An earned unlock is spent by using the app, so it has no end time to compare and is
         // never renewed.
         val endingSoon = unlocked.filter {
-            it.groupId !in usageUnlocks &&
+            !usageUnlocks.containsKey(it.groupId) &&
                 (cooldownGroupsList[it.groupId] ?: now) - now < leader.warning.timeInterval
         }
         val others = (blocked + blockedEntry + endingSoon)
