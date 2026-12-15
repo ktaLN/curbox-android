@@ -19,6 +19,8 @@ class UsageBasedSettingsFragment : BaseUsageSettingsFragment() {
     override fun inflateView(inflater: LayoutInflater, container: ViewGroup?): View =
         FragmentAppBlockerUsageSettingsBinding.inflate(inflater, container, false).root
 
+    override val showsShortVideoOption: Boolean get() = true
+
     override fun loadUsageConfig(): AppUsageConfig = viewModel.currentUsageConfig
 
     override fun saveUsageConfig(config: AppUsageConfig) {

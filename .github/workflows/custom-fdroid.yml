@@ -37,8 +37,9 @@ jobs:
       - name: Build fdroid release APK
         run: ./gradlew assembleFdroidRelease
 
-      # Reuses the repo's signing secrets when they are set. On a fork that has none yet it
-      # makes one and uploads it, so the same key can sign every later build.
+      # Signs with the repo's signing secrets when they are set, so every later build is an update
+      # of the one installed. A fork with none makes a key and uploads it, to be saved as the
+      # secrets once.
       - name: Prepare signing key
         id: keystore
         env:

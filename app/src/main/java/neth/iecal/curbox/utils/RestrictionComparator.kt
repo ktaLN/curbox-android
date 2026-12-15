@@ -348,6 +348,8 @@ object RestrictionComparator {
     }
 
     private fun usageLimitSameOrLower(old: AppUsageConfig, new: AppUsageConfig): Boolean {
+        // Counting only short videos counts less, so it may only stay on or be turned off.
+        if (new.countOnlyShortVideos && !old.countOnlyShortVideos) return false
         val oldLimits =
             if (old.isDailyUniform) List(7) { old.uniformLimit } else old.dailyLimits.toList()
         val newLimits =

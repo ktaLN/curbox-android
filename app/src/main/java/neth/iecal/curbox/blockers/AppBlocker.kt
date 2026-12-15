@@ -22,9 +22,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import neth.iecal.curbox.Constants
 import neth.iecal.curbox.CrashLogger
 import neth.iecal.curbox.R
+import neth.iecal.curbox.data.db.AppDatabase
 import neth.iecal.curbox.data.models.AppBlockerWarningScreenConfig
 import neth.iecal.curbox.data.models.AppGroupConfig
 import neth.iecal.curbox.data.models.AppUsageConfig
@@ -38,6 +40,7 @@ import neth.iecal.curbox.utils.GroupUsage
 import neth.iecal.curbox.utils.LauncherSuspender
 import neth.iecal.curbox.utils.ShizukuRunner
 import neth.iecal.curbox.utils.TimerNotification
+import neth.iecal.curbox.utils.TimeTools
 import neth.iecal.curbox.utils.UsageStatsHelper
 import neth.iecal.curbox.utils.WebsiteLists
 import neth.iecal.curbox.utils.activeWindow
@@ -235,16 +238,7 @@ class AppBlocker(private val launcherSuspender: LauncherSuspender? = null) : Bas
                     continue
                 }
 
-                val currentUsage = runBlocking {
-                    GroupUsage.between(
-                        service,
-                        usageStats,
-                        entry.groupPackages.toSet(),
-                        entry.websitePatterns,
-                        activeWindow.startMs,
-                        minOf(now, activeWindow.endMs)
-                    )
-                }
+                val currentUsage = runBlocking { usageNow(entry, now) }
                 val usageLimitMillis = getUsageLimitForToday(entry.config.usage) * 60_000L
                 val remainingUsage = usageLimitMillis - currentUsage
 
@@ -583,6 +577,10 @@ class AppBlocker(private val launcherSuspender: LauncherSuspender? = null) : Bas
     /** The group's usage so far in the schedule window that is on now. */
     private suspend fun usageNow(entry: AppGroupEntry, now: Long): Long {
         val activeWindow = entry.config.schedule.activeWindow(now) ?: return 0L
+        // A group that counts only short videos ignores the time spent chatting in its apps.
+        if (entry.config.usage.countOnlyShortVideos) {
+            return shortVideoUsageToday(entry.groupPackages)
+        }
         return GroupUsage.between(
             service,
             usageStats,
@@ -591,6 +589,19 @@ class AppBlocker(private val launcherSuspender: LauncherSuspender? = null) : Bas
             activeWindow.startMs,
             minOf(now, activeWindow.endMs)
         )
+    }
+
+    /** Time spent watching short videos in [packages] today. */
+    private suspend fun shortVideoUsageToday(packages: List<String>): Long {
+        if (packages.isEmpty()) return 0L
+        val selected = packages.toSet()
+        val today = TimeTools.getCurrentDate()
+        return withContext(Dispatchers.IO) {
+            AppDatabase.getInstance(service).reelUsageStatsDao()
+                .getForDate(today)
+                .filter { it.packageName in selected }
+                .sumOf { it.totalTime }
+        }
     }
 
     /**

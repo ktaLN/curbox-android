@@ -17,6 +17,7 @@ import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.chip.ChipGroup
+import com.google.android.material.materialswitch.MaterialSwitch
 import neth.iecal.curbox.R
 import neth.iecal.curbox.data.models.AppUsageConfig
 import neth.iecal.curbox.ui.fragments.main.reducers.blockertools.UsageDayItem
@@ -43,6 +44,11 @@ abstract class BaseUsageSettingsFragment : BottomSheetDialogFragment() {
     private lateinit var daysListContainer: RecyclerView
     private lateinit var summaryText: TextView
 
+    private var shortVideoSwitch: MaterialSwitch? = null
+
+    /** Short videos only makes sense for app groups, so the reel sheet hides it. */
+    protected open val showsShortVideoOption: Boolean get() = false
+
     protected abstract fun inflateView(inflater: LayoutInflater, container: ViewGroup?): View
     protected abstract fun loadUsageConfig(): AppUsageConfig
     protected abstract fun saveUsageConfig(config: AppUsageConfig)
@@ -56,6 +62,10 @@ abstract class BaseUsageSettingsFragment : BottomSheetDialogFragment() {
         presetChips = root.findViewById(R.id.usagePresetChips)
         daysListContainer = root.findViewById(R.id.daysListContainer)
         summaryText = root.findViewById(R.id.usageLimitSummary)
+        shortVideoSwitch = root.findViewById<MaterialSwitch>(R.id.countOnlyShortVideosSwitch).apply {
+            visibility = if (showsShortVideoOption) View.VISIBLE else View.GONE
+            setOnCheckedChangeListener { _, _ -> updateSummary() }
+        }
         root.findViewById<View>(R.id.btnUsageLimitDone).setOnClickListener { dismiss() }
         return root
     }
@@ -89,6 +99,7 @@ abstract class BaseUsageSettingsFragment : BottomSheetDialogFragment() {
         val config = loadUsageConfig()
         isDailyUniform = config.isDailyUniform
         uniformMinutes = config.uniformLimit.toInt()
+        shortVideoSwitch?.isChecked = config.countOnlyShortVideos
 
         // List is Mon-Sun; dailyLimits[1-6] = Mon-Sat, dailyLimits[0] = Sun
         val dayNames = resources.getStringArray(R.array.days_of_week_monday_first)
@@ -163,6 +174,8 @@ abstract class BaseUsageSettingsFragment : BottomSheetDialogFragment() {
         summaryText.text = when {
             !isDailyUniform -> getString(R.string.usage_limit_summary_per_day)
             uniformMinutes <= 0 -> getString(R.string.usage_limit_summary_zero)
+            shortVideoSwitch?.isChecked == true ->
+                getString(R.string.usage_limit_summary_short_videos, formatDuration(uniformMinutes))
             else -> getString(R.string.usage_limit_summary_uniform, formatDuration(uniformMinutes))
         }
     }
@@ -185,7 +198,8 @@ abstract class BaseUsageSettingsFragment : BottomSheetDialogFragment() {
     private fun persistConfig() {
         val config = AppUsageConfig(
             isDailyUniform = isDailyUniform,
-            uniformLimit = if (isDailyUniform) uniformMinutes.toLong() else 0L
+            uniformLimit = if (isDailyUniform) uniformMinutes.toLong() else 0L,
+            countOnlyShortVideos = shortVideoSwitch?.isChecked == true
         )
         if (!isDailyUniform) {
             dayItems.forEachIndexed { index, item ->

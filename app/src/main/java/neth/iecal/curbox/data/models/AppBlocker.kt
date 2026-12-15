@@ -67,7 +67,12 @@ data class AppTimeConfig(
 data class AppUsageConfig(
     var isDailyUniform: Boolean = true,
     var uniformLimit: Long = 60,
-    val dailyLimits: LongArray = LongArray(7) { 0 } // 0=Sunday
+    val dailyLimits: LongArray = LongArray(7) { 0 }, // 0=Sunday
+    /**
+     * Count only the time spent watching short videos, so chatting and browsing in the same
+     * apps does not use up the limit. An app with no short video detector never counts then.
+     */
+    var countOnlyShortVideos: Boolean = false
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -77,6 +82,7 @@ data class AppUsageConfig(
 
         if (isDailyUniform != other.isDailyUniform) return false
         if (uniformLimit != other.uniformLimit) return false
+        if (countOnlyShortVideos != other.countOnlyShortVideos) return false
         if (!dailyLimits.contentEquals(other.dailyLimits)) return false
 
         return true
@@ -85,6 +91,7 @@ data class AppUsageConfig(
     override fun hashCode(): Int {
         var result = isDailyUniform.hashCode()
         result = 31 * result + uniformLimit.hashCode()
+        result = 31 * result + countOnlyShortVideos.hashCode()
         result = 31 * result + dailyLimits.contentHashCode()
         return result
     }

@@ -443,6 +443,8 @@
     <string name="usage_limit_summary_uniform">You get %1$s each day.</string>
     <string name="usage_limit_summary_zero">No time allowed. It stays blocked during active hours.</string>
     <string name="usage_limit_summary_per_day">A day set to 0 stays blocked during its active hours.</string>
+    <string name="usage_count_only_short_videos">Count only short video time</string>
+    <string name="usage_limit_summary_short_videos">%1$s of short videos. Chatting in the app does not count.</string>
     <plurals name="usage_limit_hours">
         <item quantity="one">%d hour</item>
         <item quantity="other">%d hours</item>
