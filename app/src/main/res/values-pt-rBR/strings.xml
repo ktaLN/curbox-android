@@ -312,6 +312,8 @@
     <string name="usage_limit_summary_uniform">Você tem %1$s por dia.</string>
     <string name="usage_limit_summary_zero">Nenhum tempo liberado. Fica bloqueado durante os horários ativos.</string>
     <string name="usage_limit_summary_per_day">Um dia definido como 0 fica bloqueado durante os horários ativos dele.</string>
+    <string name="usage_count_only_short_videos">Contar só o tempo de vídeos curtos</string>
+    <string name="usage_limit_summary_short_videos">%1$s de vídeos curtos. Conversar no app não conta.</string>
     <plurals name="usage_limit_hours">
         <item quantity="one">%d hora</item>
         <item quantity="many">%d horas</item>
