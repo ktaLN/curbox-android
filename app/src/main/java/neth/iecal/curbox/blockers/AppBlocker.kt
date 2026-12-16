@@ -222,7 +222,9 @@ class AppBlocker(private val launcherSuspender: LauncherSuspender? = null) : Bas
                 if (unlockLeft != null) {
                     // An unlock is spent by using the group's apps, so what is left of it is
                     // what the countdown must show, not a wall clock.
-                    if (unlockLeft < minRemaining) minRemaining = unlockLeft
+                    if (!entry.config.usage.countOnlyShortVideos && unlockLeft < minRemaining) {
+                        minRemaining = unlockLeft
+                    }
                     continue
                 }
                 if (isGroupInCooldown(entry.groupId, now)) {
@@ -254,7 +256,11 @@ class AppBlocker(private val launcherSuspender: LauncherSuspender? = null) : Bas
                     showGroupWarning(packageName, entry, now)
                     return
                 }
-                if (remainingUsage < minRemaining) minRemaining = remainingUsage
+                if (remainingUsage < minRemaining && !entry.config.usage.countOnlyShortVideos) {
+                    // A group that counts only short videos moves while the user scrolls, so a
+                    // wall clock countdown would show time draining while they chat.
+                    minRemaining = remainingUsage
+                }
                 setUpForcedRefreshChecker(
                     "schedule:${entry.groupId}:$packageName",
                     activeWindow.endMs
